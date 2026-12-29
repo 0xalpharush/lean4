@@ -1,7 +1,6 @@
 module
 
-public import Verif.VerifiedLcnfImpure.Semantics.ToImpureOk
-public import Verif.VerifiedLcnfImpure.Semantics.Pipeline
+public import Verif.VerifiedLcnfImpure.Proofs.Infra.Passes
 
 /-!
 The impure passes end to end (`impurePipeline`), from the output of `toImpure`: if it satisfies
@@ -17,6 +16,8 @@ of the constants (`ConstsOk`), and the assumptions on the contracts (`ModuleAssu
 assumptions on the contracts refer to the state after `toImpure`, except for the names that need
 boxed versions (`NeedsBoxed`), which depend on the borrow annotations that `inferBorrow` saves in
 the store, and which the final store determines.
+
+The proof chains the passes with `rc_chain` and `after_rc` (`Proofs/Infra/Passes.lean`).
 -/
 
 @[expose] public section
@@ -51,6 +52,53 @@ theorem impurePipeline_correct
               (Heap.Env.withBuiltins
                 (Heap.ofImpure s'.sigs consts G consts (boxingContracts s₀.env s' auxs Δb)))
               d' := by
-  sorry
+  obtain ⟨
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      s₉,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      _,
+      r₁,
+      r₂,
+      r₃,
+      r₄,
+      r₅,
+      r₆,
+      r₇,
+      r₈,
+      r₉,
+      r₁₀,
+      r₁₁,
+      r₁₂,
+      r₁₃
+    ⟩ :=
+    impurePipeline_runs hrun
+  obtain ⟨auxs, haux, hwf₉, htk₉, hheap₉⟩ := rc_chain h₀ r₁ r₂ r₃ r₄ r₅ r₆ r₇ r₈ r₉
+  obtain ⟨hS, hD, hn, hh⟩ := after_rc hwf₉ htk₉ r₁₀ r₁₁ r₁₂ r₁₃
+  rw [boxingContracts_congr hS, CompilerM.State.sigs_eq hS, hD]
+  refine ⟨auxs, fun a ha => ?_, fun Δ consts G hA hc hG hp => ?_⟩
+  · obtain ⟨hs, ⟨x, hx, he⟩, hsrc⟩ := haux a ha
+    obtain ⟨x', hx', he'⟩ := hn x hx
+    exact ⟨hs, ⟨x', hx', he'.trans he⟩, hsrc⟩
+  exact hh.plain _ _ (hheap₉ Δ consts G hA hc hG hp)
 
 end Lean.Compiler.LCNF
