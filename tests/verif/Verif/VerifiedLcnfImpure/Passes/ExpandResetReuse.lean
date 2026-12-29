@@ -111,11 +111,11 @@ where
           | return (ds, keep, mask)
         if !(w == z && targetId == x) then
           return (ds, keep, mask)
-        if mask[i]!.isSome then
+        if !(mask[i]? matches some none) then
           go ds.pop.pop ((keep.push d).push d') mask fuel
         else
-          let keep := keep.push d'
           let keep := if n == 1 then keep else keep.push (.inc z (n - 1) c p)
+          let keep := keep.push d'
           go ds.pop.pop keep (mask.set! i (some z)) fuel
       | _ => return (ds, keep, mask)
     else
