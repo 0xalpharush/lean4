@@ -344,4 +344,37 @@ theorem Context.eq_of_norm (ctx : Context α) (a b : Expr) (h : norm ctx a == no
   rw [eval_norm, eval_norm] at h
   assumption
 
+
+/-! ### Direct O(n log n) Radix-Tree AC Proof-Term Lemmas -/
+
+theorem ac_swap {α : Sort u} (op : α → α → α) [Std.Associative op] [Std.Commutative op]
+    (a b c : α) : op a (op b c) = op b (op a c) := by
+  rw [← Std.Associative.assoc (op := op), Std.Commutative.comm (op := op) a b,
+      Std.Associative.assoc (op := op)]
+
+theorem ac_flatten_step {α : Sort u} (op : α → α → α) [Std.Associative op]
+    (l r acc rAcc res : α) (hr : op r acc = rAcc) (hl : op l rAcc = res) :
+    op (op l r) acc = res := by
+  rw [Std.Associative.assoc (op := op), hr, hl]
+
+theorem ac_split_add_l {α : Sort u} (op : α → α → α) [Std.Associative op]
+    (x a l r : α) (h : a = op l r) : op x a = op (op x l) r := by
+  rw [h, Std.Associative.assoc (op := op)]
+
+theorem ac_split_add_r {α : Sort u} (op : α → α → α) [Std.Associative op] [Std.Commutative op]
+    (x a l r : α) (h : a = op l r) : op x a = op l (op x r) := by
+  rw [h, ac_swap op]
+
+theorem ac_split_first_r {α : Sort u} (op : α → α → α) [Std.Commutative op]
+    (x a l : α) (h : a = l) : op x a = op l x := by
+  rw [h, Std.Commutative.comm (op := op)]
+
+theorem ac_congr {α : Sort u} (op : α → α → α) (l l' r r' : α)
+    (hl : l = l') (hr : r = r') : op l r = op l' r' := by
+  rw [hl, hr]
+
+theorem ac_congr_r {α : Sort u} (op : α → α → α) (l r r' : α)
+    (hr : r = r') : op l r = op l r' := by
+  rw [hr]
+
 end Lean.Data.AC

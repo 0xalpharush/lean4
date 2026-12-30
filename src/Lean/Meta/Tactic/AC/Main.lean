@@ -114,14 +114,133 @@ def abstractAtoms (preContext : PreContext) (atoms : Array Expr)
       return proof
   go 0 #[] #[] #[]
 
+
+private structure RadixCtx where
+  u : Level
+  α : Lean.Expr
+  op : Lean.Expr
+  assoc : Lean.Expr
+  comm : Lean.Expr
+
+private def RadixCtx.mkOp (c : RadixCtx) (a b : Lean.Expr) : Lean.Expr := mkApp2 c.op a b
+private def RadixCtx.mkRefl (c : RadixCtx) (a : Lean.Expr) : Lean.Expr :=
+  mkApp2 (mkConst ``Eq.refl [c.u]) c.α a
+private def RadixCtx.mkTrans (c : RadixCtx) (a b d h1 h2 : Lean.Expr) : Lean.Expr :=
+  mkApp6 (mkConst ``Eq.trans [c.u]) c.α a b d h1 h2
+private def RadixCtx.mkFlattenStep (c : RadixCtx) (l r acc rAcc res hr hl : Lean.Expr) : Lean.Expr :=
+  mkAppN (mkConst ``Lean.Data.AC.ac_flatten_step [c.u]) #[c.α, c.op, c.assoc, l, r, acc, rAcc, res, hr, hl]
+private def RadixCtx.mkSplitAddL (c : RadixCtx) (x a l r h : Lean.Expr) : Lean.Expr :=
+  mkAppN (mkConst ``Lean.Data.AC.ac_split_add_l [c.u]) #[c.α, c.op, c.assoc, x, a, l, r, h]
+private def RadixCtx.mkSplitAddR (c : RadixCtx) (x a l r h : Lean.Expr) : Lean.Expr :=
+  mkAppN (mkConst ``Lean.Data.AC.ac_split_add_r [c.u]) #[c.α, c.op, c.assoc, c.comm, x, a, l, r, h]
+private def RadixCtx.mkSplitFirstR (c : RadixCtx) (x a l h : Lean.Expr) : Lean.Expr :=
+  mkAppN (mkConst ``Lean.Data.AC.ac_split_first_r [c.u]) #[c.α, c.op, c.comm, x, a, l, h]
+private def RadixCtx.mkCongr (c : RadixCtx) (l l' r r' hl hr : Lean.Expr) : Lean.Expr :=
+  mkAppN (mkConst ``Lean.Data.AC.ac_congr [c.u]) #[c.α, c.op, l, l', r, r', hl, hr]
+private def RadixCtx.mkCongrR (c : RadixCtx) (l r r' hr : Lean.Expr) : Lean.Expr :=
+  mkAppN (mkConst ``Lean.Data.AC.ac_congr_r [c.u]) #[c.α, c.op, l, r, r', hr]
+
+private def evalRawRadix (c : RadixCtx) (vars : Array Lean.Expr) : ACExpr → Lean.Expr
+  | .var i => vars[i]!
+  | .op l r => c.mkOp (evalRawRadix c vars l) (evalRawRadix c vars r)
+
+private partial def appendRightRadix (c : RadixCtx) (vars : Array Lean.Expr) (e : ACExpr)
+    (acc : Lean.Expr) (accList : List (Nat × Lean.Expr)) : Lean.Expr × List (Nat × Lean.Expr) × Lean.Expr :=
+  match e with
+  | .var i =>
+    let v := vars[i]!
+    let res := c.mkOp v acc
+    (res, (i, v) :: accList, c.mkRefl res)
+  | .op l r =>
+    let (rAcc, rList, hr) := appendRightRadix c vars r acc accList
+    let (res, resList, hl) := appendRightRadix c vars l rAcc rList
+    (res, resList, c.mkFlattenStep (evalRawRadix c vars l) (evalRawRadix c vars r) acc rAcc res hr hl)
+
+private partial def flattenRightRadix (c : RadixCtx) (vars : Array Lean.Expr) (e : ACExpr) :
+    Lean.Expr × List (Nat × Lean.Expr) × Lean.Expr :=
+  match e with
+  | .var i => let v := vars[i]!; (v, [(i, v)], c.mkRefl v)
+  | .op l r =>
+    let (rChain, rList, hr) := flattenRightRadix c vars r
+    let (res, resList, hApp) := appendRightRadix c vars l rChain rList
+    let lRaw := evalRawRadix c vars l
+    let rRaw := evalRawRadix c vars r
+    (res, resList, c.mkTrans (c.mkOp lRaw rRaw) (c.mkOp lRaw rChain) res (c.mkCongrR lRaw rRaw rChain hr) hApp)
+
+private def buildChainExprRadix (c : RadixCtx) : List (Nat × Lean.Expr) → Lean.Expr
+  | [] => unreachable!
+  | [(_, x)] => x
+  | (_, x) :: xs => c.mkOp x (buildChainExprRadix c xs)
+
+private partial def partitionByBitRadix (c : RadixCtx) (bit : Nat) (xs : List (Nat × Lean.Expr)) :
+    Option (List (Nat × Lean.Expr) × Lean.Expr) × Option (List (Nat × Lean.Expr) × Lean.Expr) × Lean.Expr :=
+  match xs with
+  | [] => unreachable!
+  | [(i, x)] =>
+    if (i &&& bit) == 0 then (some ([(i, x)], x), none, c.mkRefl x)
+    else (none, some ([(i, x)], x), c.mkRefl x)
+  | (i, x) :: rest =>
+    let restExpr := buildChainExprRadix c rest
+    let (lOpt, rOpt, hRest) := partitionByBitRadix c bit rest
+    if (i &&& bit) == 0 then
+      match lOpt, rOpt with
+      | some (ll, le), some (rl, re) => (some ((i, x) :: ll, c.mkOp x le), some (rl, re), c.mkSplitAddL x restExpr le re hRest)
+      | some (ll, le), none => (some ((i, x) :: ll, c.mkOp x le), none, c.mkCongrR x restExpr le hRest)
+      | none, some (rl, re) => (some ([(i, x)], x), some (rl, re), c.mkCongrR x restExpr re hRest)
+      | none, none => unreachable!
+    else
+      match lOpt, rOpt with
+      | some (ll, le), some (rl, re) => (some (ll, le), some ((i, x) :: rl, c.mkOp x re), c.mkSplitAddR x restExpr le re hRest)
+      | some (ll, le), none => (some (ll, le), some ([(i, x)], x), c.mkSplitFirstR x restExpr le hRest)
+      | none, some (rl, re) => (none, some ((i, x) :: rl, c.mkOp x re), c.mkCongrR x restExpr re hRest)
+      | none, none => unreachable!
+
+private partial def radixNormalize (c : RadixCtx) (bit : Nat) (xs : List (Nat × Lean.Expr)) :
+    Lean.Expr × Lean.Expr :=
+  match xs with
+  | [] => unreachable!
+  | [(_, x)] => (x, c.mkRefl x)
+  | _ =>
+    if bit == 0 then let e := buildChainExprRadix c xs; (e, c.mkRefl e)
+    else
+      let src := buildChainExprRadix c xs
+      let (lOpt, rOpt, hSplit) := partitionByBitRadix c bit xs
+      let nb := bit >>> 1
+      match lOpt, rOpt with
+      | some (ll, le), some (rl, re) =>
+        let (ln, hl) := radixNormalize c nb ll
+        let (rn, hr) := radixNormalize c nb rl
+        (c.mkOp ln rn, c.mkTrans src (c.mkOp le re) (c.mkOp ln rn) hSplit (c.mkCongr le ln re rn hl hr))
+      | some (ll, le), none =>
+        let (ln, hl) := radixNormalize c nb ll
+        (ln, c.mkTrans src le ln hSplit hl)
+      | none, some (rl, re) =>
+        let (rn, hr) := radixNormalize c nb rl
+        (rn, c.mkTrans src re rn hSplit hr)
+      | none, none => unreachable!
+
+/-- Direct O(n log n) radix-tree AC normalizer avoiding O(n²) kernel WHNF insertion sort. -/
+private def buildRadixNormProof (c : RadixCtx) (vars : Array Lean.Expr) (acExpr : ACExpr) :
+    Lean.Expr × Lean.Expr :=
+  let (chainExpr, chainList, hFlat) := flattenRightRadix c vars acExpr
+  let topBit := if vars.size <= 1 then 0 else 1 <<< (Nat.log2 (vars.size - 1))
+  let (normExpr, hRadix) := radixNormalize c topBit chainList
+  (c.mkTrans (evalRawRadix c vars acExpr) chainExpr normExpr hFlat hRadix, normExpr)
+
 def buildNormProof (preContext : PreContext) (l r : Expr) : MetaM (Lean.Expr × Lean.Expr) := do
   let (atoms, acExpr) ← toACExpr preContext.op l r
   let proof ← abstractAtoms preContext atoms fun varsData => do
     let α ← inferType atoms[0]!
     let u ← getLevel α
-    let context ← mkContext α u varsData
     let isNeutrals := varsData.map (·.2.isSome)
     let vars := varsData.map (·.1)
+    -- Fast path: direct O(n log n) radix-tree proof term for associative + commutative ops
+    -- without idempotence or neutral elements (avoids O(n²) kernel WHNF insertion sort).
+    if let (some comm, none, false) := (preContext.comm, preContext.idem, isNeutrals.any id) then
+      let c : RadixCtx := { u, α, op := preContext.op, assoc := preContext.assoc, comm }
+      let (proof, _) := buildRadixNormProof c vars acExpr
+      return proof
+    let context ← mkContext α u varsData
     let acExprNormed := Data.AC.evalList ACExpr preContext $ Data.AC.norm (preContext, isNeutrals) acExpr
     let lhs := convert acExpr
     let rhs := convert acExprNormed
