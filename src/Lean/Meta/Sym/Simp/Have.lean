@@ -441,4 +441,81 @@ public def simpLet' (simpBody : Simproc) (e : Expr) : SimpM Result := do
 public def simpLet : Simproc :=
   simpLet' simpLambda
 
+
+/-- Substitute simplified have bindings (x ↦ (y, hx : x = y)) in O(|e|) proof nodes. -/
+private partial def substHaveVars (subst : FVarIdMap (Expr × Expr)) (e : Expr) : SymM Result := do
+  if subst.isEmpty then return .rfl
+  match e with
+  | .fvar fvarId =>
+    if let some (y, hx) := subst.get? fvarId then return .step y hx
+    return .rfl
+  | .app f a =>
+    match (← substHaveVars subst f), (← substHaveVars subst a) with
+    | .rfl _ _, .rfl _ _ => return .rfl
+    | .step f' hf _ _, .rfl _ _ => return .step (← mkAppS f' a) (← Meta.mkCongrFun hf a)
+    | .rfl _ _, .step a' ha _ _ => return .step (← mkAppS f a') (← Meta.mkCongrArg f ha)
+    | .step f' hf _ _, .step a' ha _ _ => return .step (← mkAppS f' a') (← Meta.mkCongr hf ha)
+  | _ => return .rfl
+
+/--
+Linear-time have-telescope simplification directly in local context (without toBetaApp).
+Walks the telescope once and emits a hoisted have-DAG proof term so kernel type checking is O(n).
+-/
+public partial def simpHaveLinear (e : Expr) : SimpM Result := do
+  go e #[] #[] {} false
+where
+  go (cur : Expr) (pfFVars rhsFVars : Array Expr) (subst : FVarIdMap (Expr × Expr))
+      (anyStep : Bool) : SimpM Result := do
+    match cur with
+    | .letE name type val body (nondep := true) =>
+      let valSub ← substHaveVars subst val
+      let valRes ← match valSub with
+        | .rfl _ _ => Simp.simp val
+        | .step v₁ h₁ _ _ =>
+          match (← Simp.simp v₁) with
+          | .rfl _ cd => pure (.step v₁ h₁ (contextDependent := cd))
+          | .step v₂ h₂ _ cd => pure (.step v₂ (← Meta.mkEqTrans h₁ h₂) (contextDependent := cd))
+      match valRes with
+      | .rfl _ _ =>
+        withLetDecl (nondep := true) name type val fun x => do
+          let x ← share x
+          let bodyInst ← instantiateRevS body #[x]
+          go bodyInst (pfFVars.push x) (rhsFVars.push x) subst anyStep
+      | .step val' hVal _ _ =>
+        let yName := name.appendAfter "'"
+        let hxName := name.appendAfter "_eq"
+        withLetDecl (nondep := true) name type val fun x => do
+        withLetDecl (nondep := true) yName type val' fun y => do
+          let x ← share x
+          let y ← share y
+          let u ← Sym.getLevel type
+          let eqTy ← share (mkApp3 (mkConst ``Eq [u]) type x y)
+          withLetDecl (nondep := true) hxName eqTy hVal fun hx => do
+            let hx ← share hx
+            let bodyInst ← instantiateRevS body #[x]
+            go bodyInst (pfFVars.push x |>.push y |>.push hx) (rhsFVars.push x |>.push y)
+              (subst.insert x.fvarId! (y, hx)) true
+    | _ =>
+      let bodySub ← substHaveVars subst cur
+      let bodyRes ← match bodySub with
+        | .rfl _ _ => Simp.simp cur
+        | .step b₁ h₁ _ _ =>
+          match (← Simp.simp b₁) with
+          | .rfl _ cd => pure (.step b₁ h₁ (contextDependent := cd))
+          | .step b₂ h₂ _ cd => pure (.step b₂ (← Meta.mkEqTrans h₁ h₂) (contextDependent := cd))
+      match bodyRes with
+      | .rfl _ cd =>
+        if !anyStep then return .rfl
+        else
+          let rhs ← share (← mkLetFVars (generalizeNondepLet := false) (usedLetOnly := false) rhsFVars cur)
+          let α ← Sym.inferType cur
+          let u ← Sym.getLevel α
+          let pf ← mkLetFVars (generalizeNondepLet := false) (usedLetOnly := false) pfFVars
+            (mkApp2 (mkConst ``Eq.refl [u]) α cur)
+          return .step rhs pf (contextDependent := cd)
+      | .step body' hBody _ cd =>
+        let rhs ← share (← mkLetFVars (generalizeNondepLet := false) (usedLetOnly := false) rhsFVars body')
+        let pf ← mkLetFVars (generalizeNondepLet := false) (usedLetOnly := false) pfFVars hBody
+        return .step rhs pf (contextDependent := cd)
+
 end Lean.Meta.Sym.Simp
